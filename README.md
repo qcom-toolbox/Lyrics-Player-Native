@@ -1,5 +1,7 @@
 # PearLyrics Native
 
+[![Build](https://github.com/qcom-toolbox/Lyrics-Player-Native/actions/workflows/build.yml/badge.svg)](https://github.com/qcom-toolbox/Lyrics-Player-Native/actions/workflows/build.yml)
+
 A native port of **Pear Music Animated Lyrics** (the Electron app in
 `Lyrics-Player-GUI`) for macOS, Windows and Linux. There is no web view, no
 HTML and no CSS. Every screen, animation and control is drawn with Skia on the
@@ -111,6 +113,27 @@ sudo cmake --install build
 The install puts the binary, a `.desktop` entry and the icon in their usual
 places. For Uptempo, "System Audio" captures the default sink's PulseAudio (or
 PipeWire-Pulse) monitor.
+
+## Automatic builds
+
+The [Build workflow](.github/workflows/build.yml) builds PearLyrics on every
+push and pull request, for six targets:
+
+| OS | arm64 | x64 |
+| --- | --- | --- |
+| macOS | `.app` (zip) | `.app` (zip), cross-built on Apple silicon |
+| Windows | `PearLyrics.exe` (zip) | `PearLyrics.exe` (zip) |
+| Linux | install tree (`.tar.gz`) | install tree (`.tar.gz`) |
+
+Download them from a run's **Artifacts**. To publish them as a GitHub release,
+push a version tag:
+
+```bash
+git tag v1.0.0 && git push origin v1.0.0
+```
+
+The macOS builds are only ad-hoc signed. The first time you open one, use
+right-click → Open.
 
 ## Where data is kept
 

@@ -1,0 +1,166 @@
+name: Build
+
+# Builds PearLyrics for macOS, Windows and Linux on arm64 and x64.
+# Every run uploads the builds as artifacts; pushing a tag like v1.2.0 also
+# publishes them as a GitHub release.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SKIA_VERSION: m144-e2e6623374-4
+
+jobs:
+  build:
+    name: ${{ matrix.os }}-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos, arch: arm64, runner: macos-15 }
+          # Intel Mac runners are being retired: build x64 on Apple silicon.
+          - { os: macos, arch: x64, runner: macos-15, osx_arch: x86_64 }
+          - { os: windows, arch: x64, runner: windows-2025, triplet: x64-windows-static }
+          - { os: windows, arch: arm64, runner: windows-11-arm, triplet: arm64-windows-static }
+          - { os: linux, arch: x64, runner: ubuntu-24.04 }
+          - { os: linux, arch: arm64, runner: ubuntu-24.04-arm }
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Skia
+        uses: actions/cache@v4
+        with:
+          path: third_party/skia
+          key: skia-${{ env.SKIA_VERSION }}-${{ matrix.os }}-${{ matrix.arch }}
+
+      # ---------------------------------------------------------------- macOS
+      - name: Install tools (macOS)
+        if: matrix.os == 'macos'
+        run: brew install ninja
+
+      - name: Configure (macOS)
+        if: matrix.os == 'macos'
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          ${{ matrix.osx_arch && format('-DCMAKE_OSX_ARCHITECTURES={0}', matrix.osx_arch) || '' }}
+
+      # -------------------------------------------------------------- Windows
+      - name: Set up MSVC (Windows)
+        if: matrix.os == 'windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.arch == 'arm64' && 'arm64' || 'x64' }}
+
+      - name: Locate vcpkg (Windows)
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          $root = $env:VCPKG_INSTALLATION_ROOT
+          if (-not $root -or -not (Test-Path "$root/vcpkg.exe")) {
+            $root = "$env:RUNNER_TEMP/vcpkg"
+            git clone --depth 1 https://github.com/microsoft/vcpkg $root
+            & "$root/bootstrap-vcpkg.bat" -disableMetrics
+          }
+          "VCPKG_ROOT=$root" >> $env:GITHUB_ENV
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/vcpkg-cache" | Out-Null
+          "VCPKG_BINARY_SOURCES=clear;files,$env:RUNNER_TEMP/vcpkg-cache,readwrite" >> $env:GITHUB_ENV
+
+      - name: Cache vcpkg packages (Windows)
+        if: matrix.os == 'windows'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-cache
+          key: vcpkg-curl-${{ matrix.triplet }}-v1
+
+      - name: Install curl (Windows)
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: '& "$env:VCPKG_ROOT/vcpkg.exe" install curl:${{ matrix.triplet }}'
+
+      - name: Configure (Windows)
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
+          -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}
+
+      # ---------------------------------------------------------------- Linux
+      - name: Install dependencies (Linux)
+        if: matrix.os == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            libcurl4-openssl-dev libfontconfig1-dev libfreetype-dev \
+            libgl-dev libegl-dev libgles-dev libpulse-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
+            libxi-dev libxss-dev libxtst-dev libxkbcommon-dev \
+            libwayland-dev wayland-protocols libdecor-0-dev libdrm-dev libgbm-dev
+
+      - name: Configure (Linux)
+        if: matrix.os == 'linux'
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+
+      # ---------------------------------------------------------------- build
+      - name: Build
+        run: cmake --build build --parallel
+
+      # -------------------------------------------------------------- package
+      - name: Package (macOS)
+        if: matrix.os == 'macos'
+        run: |
+          mkdir -p dist
+          ditto -c -k --keepParent build/PearLyrics.app dist/PearLyrics-macos-${{ matrix.arch }}.zip
+
+      - name: Package (Windows)
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/PearLyrics | Out-Null
+          Copy-Item build/PearLyrics.exe dist/PearLyrics/
+          Copy-Item README.md dist/PearLyrics/
+          Compress-Archive -Path dist/PearLyrics/* -DestinationPath dist/PearLyrics-windows-${{ matrix.arch }}.zip
+          Remove-Item -Recurse dist/PearLyrics
+
+      - name: Package (Linux)
+        if: matrix.os == 'linux'
+        run: |
+          DESTDIR="$PWD/stage" cmake --install build
+          mkdir -p dist
+          tar -C stage -czf dist/PearLyrics-linux-${{ matrix.arch }}.tar.gz .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PearLyrics-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
