@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=PearLyrics
+Comment=Animated synced lyrics for Pear Music Desktop
+Exec=PearLyrics
+Icon=pearlyrics
+Categories=AudioVideo;Audio;
+Terminal=false
