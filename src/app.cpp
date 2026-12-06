@@ -441,17 +441,23 @@ void App::handlePearWsMessage(const ordered_json& msg) {
     std::string type = msg.contains("type") && msg["type"].is_string() ? msg["type"].get<std::string>() : "";
     if (type == "POSITION_CHANGED" && msg.contains("position") && msg["position"].is_number()) {
         if (lastPlayerState) {
+            double anchor = smoothedAnchorMs(msg["position"].get<double>() * 1000, true);
             lastPlayerState->raw["elapsedSeconds"] = msg["position"];
             if (lastTrackState) lastTrackState->raw["elapsedSeconds"] = msg["position"];
+            playbackAnchorMs = anchor;
             lastSyncWallTime = nowMs();
         }
         return;
     }
     if (type == "PLAYER_STATE_CHANGED") {
         if (lastPlayerState && msg.contains("isPlaying") && msg["isPlaying"].is_boolean()) {
-            lastPlayerState->raw["isPaused"] = !msg["isPlaying"].get<bool>();
-            if (msg.contains("position") && msg["position"].is_number())
+            double anchor = getInterpolatedPlaybackMs();
+            if (msg.contains("position") && msg["position"].is_number()) {
+                anchor = smoothedAnchorMs(msg["position"].get<double>() * 1000, true);
                 lastPlayerState->raw["elapsedSeconds"] = msg["position"];
+            }
+            lastPlayerState->raw["isPaused"] = !msg["isPlaying"].get<bool>();
+            playbackAnchorMs = anchor;
             lastSyncWallTime = nowMs();
         }
         return;
@@ -572,6 +578,7 @@ void App::resetPlaybackState() {
     fallbackFailed = false;
     lastPlayerState.reset();
     lastSyncWallTime = 0;
+    playbackAnchorMs = 0;
     clearWbwTimers();
     wbwLineIndex = -1;
 }
@@ -585,15 +592,44 @@ void App::resetState() {
 }
 
 void App::syncPlaybackAnchor(const TrackState& state) {
+    bool sameTrack = lastPlayerState && buildCacheKey(*lastPlayerState) == buildCacheKey(state);
+    double anchor = smoothedAnchorMs(getPlaybackMs(state), sameTrack);
     lastPlayerState = state;
+    playbackAnchorMs = anchor;
     lastSyncWallTime = nowMs();
+}
+
+// Pear reports the position in whole seconds, rounded down, so the real
+// position is anywhere in [reported, reported + 1s). Re-anchoring the clock
+// to the reported value on every poll threw it back by up to a second, and a
+// line that had just started could hand back to the previous one for an
+// instant (the Electron app did this too). Keep the running clock while it
+// is still inside that window; move forward when it fell behind; only jump
+// back for a real seek.
+// PEARLYRICS_TRACE_TIMING=1 logs clock corrections and line changes.
+static bool traceTiming() {
+    static const bool on = SDL_getenv("PEARLYRICS_TRACE_TIMING") != nullptr;
+    return on;
+}
+
+double App::smoothedAnchorMs(double reportedMs, bool sameTrack) {
+    if (!sameTrack || !lastPlayerState) return reportedMs;
+    constexpr double SEEK_JUMP_MS = 2500;
+    double predicted = getInterpolatedPlaybackMs();
+    if (traceTiming())
+        SDL_Log("[timing] report %.0f, clock %.0f (%+.0f)", reportedMs, predicted, predicted - reportedMs);
+    bool wholeSeconds = std::fmod(reportedMs, 1000.0) == 0;
+    double window = wholeSeconds ? 1000 : 250;
+    if (std::fabs(predicted - reportedMs) > SEEK_JUMP_MS) return reportedMs; // seek
+    if (predicted < reportedMs) return reportedMs;                           // behind: catch up
+    if (predicted < reportedMs + window) return predicted;                   // consistent: keep
+    return reportedMs + window - 1;                                          // drifted ahead
 }
 
 double App::getInterpolatedPlaybackMs() {
     if (!lastPlayerState) return 0;
-    double base = getPlaybackMs(*lastPlayerState);
-    if (isPlayerPaused(*lastPlayerState)) return base;
-    return base + (nowMs() - lastSyncWallTime);
+    if (isPlayerPaused(*lastPlayerState)) return playbackAnchorMs;
+    return playbackAnchorMs + (nowMs() - lastSyncWallTime);
 }
 
 double App::getSyncMs(double progressMs) const { return std::max(0.0, progressMs + lyricsLeadMs); }
@@ -664,7 +700,22 @@ void App::renderTimestamps(double progressMs) {
         }
         return;
     }
-    if (activeIndex == currentLineIndex) return;
+    if (activeIndex == currentLineIndex) {
+        lastRenderSyncMs = syncMs;
+        return;
+    }
+    // Never step back to an earlier line unless time really went back (a
+    // seek): a small backwards wobble of the clock must not re-show the
+    // previous line.
+    constexpr double SEEK_BACK_MS = 1500;
+    bool backwards = currentLineIndex >= 0 && activeIndex < currentLineIndex;
+    double wentBack = lastRenderSyncMs - syncMs;
+    lastRenderSyncMs = syncMs;
+    if (backwards && wentBack < SEEK_BACK_MS) {
+        if (traceTiming()) SDL_Log("[timing] held line %d (clock wanted %d, %.0f ms back)", currentLineIndex, activeIndex, wentBack);
+        return;
+    }
+    if (traceTiming()) SDL_Log("[timing] line %d -> %d at %.0f ms", currentLineIndex, activeIndex, syncMs);
 
     std::string text = lines[static_cast<size_t>(activeIndex)].text;
     if (text.empty()) return;
