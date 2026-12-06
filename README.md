@@ -5,7 +5,8 @@
 A native port of **Pear Music Animated Lyrics** (the Electron app in
 `Lyrics-Player-GUI`) for macOS, Windows and Linux. There is no web view, no
 HTML and no CSS. Every screen, animation and control is drawn with Skia on the
-GPU: Metal on macOS and OpenGL on Windows and Linux, with a CPU fallback.
+GPU: Metal on macOS, and Vulkan on Windows and Linux with OpenGL as the
+fallback. If no GPU API works, it falls back to the CPU. The panel's status line names the API in use.
 
 It has the same features, settings and look as the Electron app:
 - Pear API polling and WebSocket.
@@ -25,7 +26,7 @@ Settings use the same keys and defaults as the Electron app's `localStorage`.
 | Part | Library |
 | --- | --- |
 | Window, input, file dialogs | SDL3 (fetched, linked statically) |
-| Drawing, text shaping, image decoding | Skia (prebuilt, from JetBrains skia-pack) |
+| Drawing, text shaping, image decoding | Skia (JetBrains fork): prebuilt on macOS, built from source with Vulkan on Windows and Linux |
 | HTTP | libcurl (system) |
 | WebSocket | built in (`src/net.cpp`) |
 | Audio capture | miniaudio (WASAPI loopback, PulseAudio monitor) and a CoreAudio process tap on macOS |
@@ -59,11 +60,26 @@ libcurl comes from the macOS SDK. Capturing system audio for Uptempo needs
 macOS 14.2 or later; the first time, macOS asks for permission to record
 system audio.
 
-### Windows (10/11, x64)
+### Skia with Vulkan (Windows and Linux)
+
+JetBrains' prebuilt Skia has no Vulkan, so on Windows and Linux the first
+configure builds Skia from source with [`cmake/BuildSkia.cmake`](cmake/BuildSkia.cmake).
+This happens once and takes about 30–60 minutes. The result goes into
+`third_party/skia-vulkan`.
+
+Skia's own build tools need **git** and **Python 3** on the build machine.
+Python is used only while building and is not part of the app. On Windows,
+installing LLVM (clang-cl) is recommended so Skia builds with its preferred
+compiler.
+
+To skip the source build and use the prebuilt OpenGL-only Skia, add
+`-DSKIA_VULKAN=OFF` to the configure command.
+
+### Windows (10/11, x64 or arm64)
 
 Use Visual Studio 2022 with the "Desktop development with C++" workload, and
-install curl through vcpkg. The prebuilt Skia uses the static `/MT` runtime,
-so use the static triplet:
+install curl through vcpkg. Skia uses the static `/MT` runtime, so use the
+static triplet (`arm64-windows-static` on ARM):
 
 ```bash
 vcpkg install curl:x64-windows-static
@@ -79,7 +95,8 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=%
 cmake --build build
 ```
 
-This produces `build\PearLyrics.exe`. Uptempo captures system audio through
+This produces `build\PearLyrics.exe`, with `icudtl.dat` (ICU's text data)
+next to it; keep the two together. Uptempo captures system audio through
 WASAPI loopback.
 
 ### Linux (x64 or arm64)
@@ -87,13 +104,13 @@ WASAPI loopback.
 Debian or Ubuntu:
 
 ```bash
-sudo apt install build-essential cmake ninja-build pkg-config libcurl4-openssl-dev libfontconfig1-dev libfreetype-dev libgl-dev libpulse-dev libx11-dev libxext-dev libwayland-dev libxkbcommon-dev
+sudo apt install build-essential cmake ninja-build pkg-config python3 git libcurl4-openssl-dev libfontconfig1-dev libgl-dev libegl-dev libpulse-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libwayland-dev libxkbcommon-dev libdecor-0-dev
 ```
 
 Fedora:
 
 ```bash
-sudo dnf install gcc-c++ cmake ninja-build pkgconf libcurl-devel fontconfig-devel freetype-devel mesa-libGL-devel pulseaudio-libs-devel libX11-devel libXext-devel wayland-devel libxkbcommon-devel
+sudo dnf install gcc-c++ cmake ninja-build pkgconf python3 git libcurl-devel fontconfig-devel mesa-libGL-devel mesa-libEGL-devel pulseaudio-libs-devel libX11-devel libXext-devel libXrandr-devel libXcursor-devel libXi-devel wayland-devel libxkbcommon-devel libdecor-devel
 ```
 
 Then:
@@ -111,7 +128,8 @@ sudo cmake --install build
 ```
 
 The install puts the binary, a `.desktop` entry and the icon in their usual
-places. For Uptempo, "System Audio" captures the default sink's PulseAudio (or
+places. Vulkan needs a Vulkan driver (Mesa or your GPU vendor's). Without
+one, the app uses OpenGL. For Uptempo, "System Audio" captures the default sink's PulseAudio (or
 PipeWire-Pulse) monitor.
 
 ## Automatic builds
@@ -125,12 +143,18 @@ push and pull request, for six targets:
 | Windows | `PearLyrics.exe` (zip) | `PearLyrics.exe` (zip) |
 | Linux | install tree (`.tar.gz`) | install tree (`.tar.gz`) |
 
-Download them from a run's **Artifacts**. To publish them as a GitHub release,
-push a version tag:
+Download them from a run's **Artifacts**.
+
+Every push to `main` also publishes all six builds as a GitHub
+**pre-release** named `v<version>-build.<run number>`. Pushing a `v*` tag
+publishes a pre-release under that tag:
 
 ```bash
 git tag v1.0.0 && git push origin v1.0.0
 ```
+
+The Windows and Linux jobs build Skia with Vulkan once per commit of
+`cmake/BuildSkia.cmake` and cache it; that first run is slow.
 
 The macOS builds are only ad-hoc signed. The first time you open one, use
 right-click → Open.
@@ -160,7 +184,7 @@ This folder holds:
 | `src/lyrics.*` | Pear state normalisation, LRC parsing, LRCLIB lookup, lyrics cache |
 | `src/art.*` | Cover download, decoding, palette, disk cache |
 | `src/audio.*`, `audio_tap_mac.mm` | System-audio capture and an AnalyserNode-equivalent FFT |
-| `src/gpu*` | Metal, OpenGL and CPU back-ends |
+| `src/gpu*` | Metal, Vulkan, OpenGL and CPU back-ends |
 | `src/net.*` | HTTP (curl) and the WebSocket client |
 | `src/platform*` | Native fonts, dialogs and relaunch, per OS |
 | `src/settings.*` | `localStorage` emulation and render settings |

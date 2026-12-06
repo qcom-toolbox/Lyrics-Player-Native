@@ -77,8 +77,7 @@ public:
         }
     }
 
-    bool onGpu() const override { return true; }
-    GrDirectContext* context() override { return ctx_.get(); }
+    GpuApi api() const override { return GpuApi::Metal; }
 
 private:
     SDL_MetalView view_ = nullptr;

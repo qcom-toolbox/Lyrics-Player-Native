@@ -80,7 +80,7 @@ public:
     std::string renderStatusText;
     int measuredFps = 0;
     std::string gpuStatusLine() const;
-    void setRenderStatus(bool gpuAcceleration, bool vsync, bool onGpu);
+    void setRenderStatus(bool gpuAcceleration, bool vsync, bool onGpu, const std::string& apiName = "");
 
     // ---- what the stage draws ----
     Scene scene;

@@ -50,8 +50,8 @@ void setWindowIcon(SDL_Window* window) {
 }
 #endif
 
-SDL_Window* createWindow(bool gpu) {
-    SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN | Gpu::windowFlags(gpu);
+SDL_Window* createWindow(SDL_WindowFlags apiFlags) {
+    SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN | apiFlags;
     SDL_Window* w = SDL_CreateWindow("Pear Music Animated Lyrics", 1000, 600, flags);
     if (w) SDL_SetWindowMinimumSize(w, 640, 400);
     return w;
@@ -72,25 +72,32 @@ int main(int, char**) {
     text::init();
     art::initCodecs();
 
-    SDL_Window* window = createWindow(rs.gpuAcceleration);
-    if (!window) {
-        SDL_Log("window failed: %s", SDL_GetError());
-        return 1;
-    }
-    std::unique_ptr<Gpu> gpu = Gpu::create(window, rs.gpuAcceleration, rs.vsync);
-    if (rs.gpuAcceleration && !gpu->onGpu()) {
-        // The GPU path failed: reopen a plain window for the CPU renderer.
-        gpu.reset();
+    // Best API first (Metal, or Vulkan then OpenGL); each needs its own kind
+    // of window, so a failed attempt starts over with a new one. Software
+    // rendering always works.
+    SDL_Window* window = nullptr;
+    std::unique_ptr<Gpu> gpu;
+    for (GpuApi api : Gpu::candidates(rs.gpuAcceleration)) {
+        window = createWindow(Gpu::windowFlags(api));
+        if (!window) {
+            SDL_Log("window for %s failed: %s", gpuApiName(api), SDL_GetError());
+            continue;
+        }
+        gpu = Gpu::make(api, window, rs.vsync);
+        if (gpu) break;
         SDL_DestroyWindow(window);
-        window = createWindow(false);
-        gpu = makeRasterGpu(window, rs.vsync);
+        window = nullptr;
+    }
+    if (!gpu || !window) {
+        SDL_Log("no window: %s", SDL_GetError());
+        return 1;
     }
 #if !defined(__APPLE__)
     setWindowIcon(window);
 #endif
 
     auto app = std::make_unique<App>();
-    app->setRenderStatus(rs.gpuAcceleration, rs.vsync, gpu->onGpu());
+    app->setRenderStatus(rs.gpuAcceleration, rs.vsync, gpu->onGpu(), gpuApiName(gpu->api()));
     Panel panel(*app, window);
     app->start();
     SDL_ShowWindow(window);

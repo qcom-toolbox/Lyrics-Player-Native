@@ -316,12 +316,12 @@ std::string App::gpuStatusLine() const {
     return measuredFps ? renderStatusText + " · " + std::to_string(measuredFps) + " fps" : renderStatusText;
 }
 
-void App::setRenderStatus(bool gpuAcceleration, bool vsync, bool onGpu) {
+void App::setRenderStatus(bool gpuAcceleration, bool vsync, bool onGpu, const std::string& apiName) {
     renderSettingsShown = true;
     gpuToggle = gpuAcceleration;
     vsyncToggle = vsync;
     std::string mode = !gpuAcceleration ? "Software rendering (GPU off)"
-                       : onGpu          ? "Rendering on the GPU"
+                       : onGpu          ? "Rendering on the GPU" + (apiName.empty() ? std::string() : " (" + apiName + ")")
                                         : "GPU unavailable — rendering in software";
     renderStatusText = mode + " · VSync " + (vsync ? "on" : "off");
 }

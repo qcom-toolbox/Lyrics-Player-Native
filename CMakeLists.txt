@@ -36,7 +36,7 @@ FetchContent_Declare(SDL3
 # --- miniaudio: capture, loopback (Windows) and device lists ---
 FetchContent_Declare(miniaudio
   GIT_REPOSITORY https://github.com/mackron/miniaudio.git
-  GIT_TAG 0.11.23
+  GIT_TAG 0.11.26
   GIT_SHALLOW TRUE
   SOURCE_SUBDIR header-only-no-cmake)
 
@@ -88,13 +88,20 @@ if(APPLE)
     VERBATIM)
 elseif(WIN32)
   target_link_libraries(PearLyrics PRIVATE opengl32 ole32 user32 gdi32 dwrite)
+  if(SKIA_ICU_DATA)
+    add_custom_command(TARGET PearLyrics POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${SKIA_ICU_DATA}" $<TARGET_FILE_DIR:PearLyrics>
+      VERBATIM)
+  endif()
 else()
   find_package(OpenGL REQUIRED)
-  find_package(PkgConfig REQUIRED)
-  pkg_check_modules(FONTCONFIG REQUIRED fontconfig)
-  pkg_check_modules(FREETYPE REQUIRED freetype2)
-  target_link_libraries(PearLyrics PRIVATE OpenGL::GL ${FONTCONFIG_LIBRARIES} ${FREETYPE_LIBRARIES} pthread dl m)
+  # fontconfig comes in through skia::skia (cmake/Skia.cmake); FreeType is
+  # Skia's own copy.
+  target_link_libraries(PearLyrics PRIVATE OpenGL::GL)
   install(TARGETS PearLyrics DESTINATION bin)
+  if(SKIA_ICU_DATA)
+    install(FILES "${SKIA_ICU_DATA}" DESTINATION bin)
+  endif()
   install(FILES resources/pearlyrics.desktop DESTINATION share/applications)
   install(FILES resources/icon.png DESTINATION share/icons/hicolor/512x512/apps RENAME pearlyrics.png)
 endif()

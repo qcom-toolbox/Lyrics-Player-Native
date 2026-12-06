@@ -1,8 +1,11 @@
 name: Build
 
-# Builds PearLyrics for macOS, Windows and Linux on arm64 and x64.
-# Every run uploads the builds as artifacts; pushing a tag like v1.2.0 also
-# publishes them as a GitHub release.
+# Builds PearLyrics for macOS, Windows and Linux on arm64 and x64 and uploads
+# them as artifacts. Every push to main, and every v* tag, also publishes the
+# six builds as a GitHub pre-release.
+#
+# Graphics: Metal on macOS (prebuilt Skia); Vulkan, with OpenGL as the
+# fallback, on Windows and Linux (Skia built from source with Vulkan, cached).
 on:
   push:
     branches: [main]
@@ -15,10 +18,7 @@ permissions:
 
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: true
-
-env:
-  SKIA_VERSION: m144-e2e6623374-4
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -39,13 +39,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Cache Skia
+      - name: Read the Skia version
+        id: skia
+        shell: bash
+        run: |
+          echo "version=$(sed -n 's/^set(SKIA_VERSION "\(.*\)")/\1/p' cmake/Skia.cmake)" >> "$GITHUB_OUTPUT"
+          echo "commit=$(sed -n 's/^set(SKIA_COMMIT "\(.*\)")/\1/p' cmake/Skia.cmake)" >> "$GITHUB_OUTPUT"
+
+      # ---------------------------------------------------------------- macOS
+      - name: Cache prebuilt Skia (macOS)
+        if: matrix.os == 'macos'
         uses: actions/cache@v4
         with:
           path: third_party/skia
-          key: skia-${{ env.SKIA_VERSION }}-${{ matrix.os }}-${{ matrix.arch }}
+          key: skia-${{ steps.skia.outputs.version }}-macos-${{ matrix.arch }}
 
-      # ---------------------------------------------------------------- macOS
       - name: Install tools (macOS)
         if: matrix.os == 'macos'
         run: brew install ninja
@@ -89,6 +97,45 @@ jobs:
         shell: pwsh
         run: '& "$env:VCPKG_ROOT/vcpkg.exe" install curl:${{ matrix.triplet }}'
 
+      # ---------------------------------------------------------------- Linux
+      - name: Install dependencies (Linux)
+        if: matrix.os == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config python3 git \
+            libcurl4-openssl-dev libfontconfig1-dev \
+            libgl-dev libegl-dev libgles-dev libpulse-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
+            libxi-dev libxss-dev libxtst-dev libxkbcommon-dev \
+            libwayland-dev wayland-protocols libdecor-0-dev libdrm-dev libgbm-dev
+
+      # ------------------------------------------- Skia with Vulkan (Win/Linux)
+      # Saved to the cache as soon as it's built, so a later failure doesn't
+      # throw away the long Skia build.
+      - name: Restore Skia with Vulkan
+        if: matrix.os != 'macos'
+        id: skia-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: third_party/skia-vulkan
+          key: skia-vulkan-${{ steps.skia.outputs.commit }}-${{ matrix.os }}-${{ matrix.arch }}-${{ hashFiles('cmake/BuildSkia.cmake') }}
+
+      - name: Build Skia with Vulkan
+        if: matrix.os != 'macos' && steps.skia-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: >
+          cmake -DSKIA_COMMIT=${{ steps.skia.outputs.commit }} -DSKIA_OS=${{ matrix.os }} -DSKIA_ARCH=${{ matrix.arch }}
+          "-DWORK_DIR=$RUNNER_TEMP/skia-src" "-DOUT_DIR=$GITHUB_WORKSPACE/third_party/skia-vulkan"
+          -P cmake/BuildSkia.cmake
+
+      - name: Save Skia with Vulkan
+        if: matrix.os != 'macos' && steps.skia-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: third_party/skia-vulkan
+          key: ${{ steps.skia-cache.outputs.cache-primary-key }}
+
       - name: Configure (Windows)
         if: matrix.os == 'windows'
         shell: pwsh
@@ -96,19 +143,6 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
           "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
           -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}
-
-      # ---------------------------------------------------------------- Linux
-      - name: Install dependencies (Linux)
-        if: matrix.os == 'linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build pkg-config \
-            libcurl4-openssl-dev libfontconfig1-dev libfreetype-dev \
-            libgl-dev libegl-dev libgles-dev libpulse-dev \
-            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
-            libxi-dev libxss-dev libxtst-dev libxkbcommon-dev \
-            libwayland-dev wayland-protocols libdecor-0-dev libdrm-dev libgbm-dev
 
       - name: Configure (Linux)
         if: matrix.os == 'linux'
@@ -131,6 +165,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist/PearLyrics | Out-Null
           Copy-Item build/PearLyrics.exe dist/PearLyrics/
+          if (Test-Path build/icudtl.dat) { Copy-Item build/icudtl.dat dist/PearLyrics/ }
           Copy-Item README.md dist/PearLyrics/
           Compress-Archive -Path dist/PearLyrics/* -DestinationPath dist/PearLyrics-windows-${{ matrix.arch }}.zip
           Remove-Item -Recurse dist/PearLyrics
@@ -148,19 +183,38 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  release:
-    name: Publish release
-    if: startsWith(github.ref, 'refs/tags/v')
+  prerelease:
+    name: Publish pre-release
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     needs: build
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+
+      - name: Name the pre-release
+        id: name
+        run: |
+          version=$(sed -n 's/^project(PearLyrics VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            tag="${GITHUB_REF_NAME}"
+          else
+            tag="v${version}-build.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "title=PearLyrics $tag" >> "$GITHUB_OUTPUT"
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+
       - uses: softprops/action-gh-release@v2
         with:
-          files: dist/*
+          tag_name: ${{ steps.name.outputs.tag }}
+          name: ${{ steps.name.outputs.title }}
+          target_commitish: ${{ github.sha }}
+          prerelease: true
           generate_release_notes: true
+          files: dist/*

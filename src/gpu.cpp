@@ -5,6 +5,7 @@
 #include "include/gpu/ganesh/GrDirectContext.h"
 #include "include/gpu/ganesh/SkSurfaceGanesh.h"
 #include "include/gpu/ganesh/gl/GrGLBackendSurface.h"
+#include "include/gpu/ganesh/gl/GrGLAssembleInterface.h"
 #include "include/gpu/ganesh/gl/GrGLDirectContext.h"
 #include "include/gpu/ganesh/gl/GrGLInterface.h"
 
@@ -35,7 +36,7 @@ public:
         surface_.reset();
         SDL_UpdateWindowSurface(window_);
     }
-    bool onGpu() const override { return false; }
+    GpuApi api() const override { return GpuApi::Software; }
 
 private:
     SDL_Window* window_;
@@ -57,7 +58,11 @@ public:
         } else if (!SDL_GL_SetSwapInterval(-1)) { // adaptive when offered
             SDL_GL_SetSwapInterval(1);
         }
-        auto iface = GrGLMakeNativeInterface();
+        // Function pointers through SDL, so it works the same on GLX, EGL
+        // (Wayland) and WGL.
+        auto iface = GrGLMakeAssembledInterface(nullptr, [](void*, const char* name) -> GrGLFuncPtr {
+            return reinterpret_cast<GrGLFuncPtr>(SDL_GL_GetProcAddress(name));
+        });
         if (!iface) return nullptr;
         g->ctx_ = GrDirectContexts::MakeGL(iface);
         if (!g->ctx_) return nullptr;
@@ -86,8 +91,7 @@ public:
         ctx_->flushAndSubmit(surface_.get());
         SDL_GL_SwapWindow(window_);
     }
-    bool onGpu() const override { return true; }
-    GrDirectContext* context() override { return ctx_.get(); }
+    GpuApi api() const override { return GpuApi::OpenGL; }
 
 private:
     SDL_Window* window_ = nullptr;
@@ -102,24 +106,59 @@ private:
 
 std::unique_ptr<Gpu> makeRasterGpu(SDL_Window* window, bool vsync) { return std::make_unique<RasterGpu>(window, vsync); }
 
-SDL_WindowFlags Gpu::windowFlags(bool gpuAcceleration) {
-    if (!gpuAcceleration) return 0;
-#ifdef __APPLE__
-    return SDL_WINDOW_METAL;
-#else
-    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
-    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-    return SDL_WINDOW_OPENGL;
-#endif
+const char* gpuApiName(GpuApi api) {
+    switch (api) {
+        case GpuApi::Metal: return "Metal";
+        case GpuApi::Vulkan: return "Vulkan";
+        case GpuApi::OpenGL: return "OpenGL";
+        case GpuApi::Software: return "Software";
+    }
+    return "";
 }
 
-std::unique_ptr<Gpu> Gpu::create(SDL_Window* window, bool gpuAcceleration, bool vsync) {
+std::vector<GpuApi> Gpu::candidates(bool gpuAcceleration) {
+    std::vector<GpuApi> apis;
     if (gpuAcceleration) {
 #ifdef __APPLE__
-        if (auto g = makeMetalGpu(window, vsync)) return g;
+        apis.push_back(GpuApi::Metal);
 #else
-        if (auto g = GLGpu::make(window, vsync)) return g;
+#ifdef SK_VULKAN
+        if (!SDL_getenv("PEARLYRICS_NO_VULKAN")) apis.push_back(GpuApi::Vulkan);
+#endif
+        apis.push_back(GpuApi::OpenGL);
 #endif
     }
-    return makeRasterGpu(window, vsync);
+    apis.push_back(GpuApi::Software);
+    return apis;
+}
+
+SDL_WindowFlags Gpu::windowFlags(GpuApi api) {
+    switch (api) {
+        case GpuApi::Metal: return SDL_WINDOW_METAL;
+        case GpuApi::Vulkan: return SDL_WINDOW_VULKAN;
+        case GpuApi::OpenGL:
+            SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+            SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+            return SDL_WINDOW_OPENGL;
+        case GpuApi::Software: return 0;
+    }
+    return 0;
+}
+
+std::unique_ptr<Gpu> Gpu::make(GpuApi api, SDL_Window* window, bool vsync) {
+    switch (api) {
+#ifdef __APPLE__
+        case GpuApi::Metal: return makeMetalGpu(window, vsync);
+#endif
+#ifdef SK_VULKAN
+        case GpuApi::Vulkan: return makeVulkanGpu(window, vsync);
+#endif
+#ifndef __APPLE__
+        case GpuApi::OpenGL:
+            if (auto g = GLGpu::make(window, vsync)) return g;
+            return nullptr;
+#endif
+        case GpuApi::Software: return makeRasterGpu(window, vsync);
+        default: return nullptr;
+    }
 }
