@@ -152,8 +152,44 @@ App::App() {
 void App::start() {
     applyUptempo();
     uptempoChangedAt = -1e9; // no fade-in at launch, only when toggled
+    if (startDemo()) return;
     connectPearWebSocket();
     schedulePearPolling();
+}
+
+// Demo mode, for screenshots and recordings: PEARLYRICS_DEMO=<file.lrc> plays
+// a synthetic track with those lyrics on a loop, through the same path as a
+// Pear track (timing, modes, background, bars), without contacting Pear.
+// PEARLYRICS_DEMO_ART=<image> sets its cover. Pair it with
+// PEARLYRICS_DATA_DIR so your own settings and caches stay untouched.
+bool App::startDemo() {
+    const char* lrcPath = SDL_getenv("PEARLYRICS_DEMO");
+    if (!lrcPath || !*lrcPath) return false;
+    auto lines = normalizeLinesForStorage(parseLRCString(readTextFile(lrcPath)));
+    if (lines.empty()) {
+        SDL_Log("PEARLYRICS_DEMO: no timed lines in %s", lrcPath);
+        return false;
+    }
+    demoMode = true;
+    demoStart = nowMs();
+    demoDurationSec = std::ceil(lines.back().time / 1000.0) + 4;
+    if (const char* art = SDL_getenv("PEARLYRICS_DEMO_ART"); art && *art) demoArtUrl = std::string("file://") + art;
+    ordered_json probe = {{"title", "Demo"}, {"artist", "PearLyrics"}, {"videoId", "pearlyrics-demo"}};
+    lyricsCache::save(normalizePearState(probe), lines, MANUAL_LRC_SOURCE);
+    pearPollTimer = setInterval([this] { pollDemo(); }, 150);
+    pollDemo();
+    return true;
+}
+
+void App::pollDemo() {
+    double elapsed = std::fmod((nowMs() - demoStart) / 1000.0, demoDurationSec);
+    ordered_json data = {{"title", "Demo"},           {"artist", "PearLyrics"},
+                         {"videoId", "pearlyrics-demo"}, {"songDuration", demoDurationSec},
+                         {"elapsedSeconds", std::floor(elapsed)}, {"isPaused", false}};
+    if (!demoArtUrl.empty()) data["imageSrc"] = demoArtUrl;
+    TrackState state = normalizePearState(data);
+    updateDebugPanel(&state, "");
+    processTrackState(state);
 }
 
 float App::containerWidth() const { return std::min(viewW * 0.88f, 980.f); }

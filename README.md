@@ -8,6 +8,8 @@ HTML and no CSS. Every screen, animation and control is drawn with Skia on the
 GPU: Metal on macOS, and Vulkan on Windows and Linux with OpenGL as the
 fallback. If no GPU API works, it falls back to the CPU. The panel's status line names the API in use.
 
+![PearLyrics Native showing Jingle Bells in Instagram Block mode](docs/demo.gif)
+
 It has the same features, settings and look as the Electron app:
 - Pear API polling and WebSocket.
 - LRCLIB lookup and the lyrics cache.
@@ -171,6 +173,20 @@ This folder holds:
 - `storage.json`: the settings and the lyrics cache, using the same keys as the Electron app.
 - `settings.json`: the GPU and VSync toggles.
 - `art-cache/`: cached cover art.
+
+## Demo mode
+
+Demo mode plays a `.lrc` file on a loop without Pear running. It's how
+[`docs/demo.gif`](docs/demo.gif) was recorded (Jingle Bells, which is in the
+public domain).
+
+```bash
+PEARLYRICS_DEMO=song.lrc PEARLYRICS_DEMO_ART=cover.png PEARLYRICS_DATA_DIR=/tmp/pl-demo build/PearLyrics.app/Contents/MacOS/PearLyrics
+```
+
+- `PEARLYRICS_DEMO`: the `.lrc` file to play.
+- `PEARLYRICS_DEMO_ART` (optional): a cover image for the background colours.
+- `PEARLYRICS_DATA_DIR` (optional): a separate data folder, so the demo doesn't touch your real settings or lyrics cache.
 
 ## Source layout
 

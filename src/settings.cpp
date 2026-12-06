@@ -47,6 +47,15 @@ namespace storage {
 std::string dataDir() {
     static std::string dir;
     if (dir.empty()) {
+        // PEARLYRICS_DATA_DIR: keep settings and caches somewhere else
+        // (a portable copy, or a demo that must not touch your own).
+        if (const char* env = SDL_getenv("PEARLYRICS_DATA_DIR"); env && *env) {
+            dir = env;
+            if (dir.back() != '/' && dir.back() != '\\') dir += '/';
+            std::error_code ec;
+            fs::create_directories(utf8Path(dir), ec);
+            return dir;
+        }
         char* p = SDL_GetPrefPath("qcom-toolbox", "PearLyrics");
         dir = p ? p : "./";
         SDL_free(p);

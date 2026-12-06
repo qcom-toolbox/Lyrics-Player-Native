@@ -114,6 +114,8 @@ private:
     void resetPlaybackState();
     void resetState();
     void syncPlaybackAnchor(const TrackState& state);
+    bool startDemo();
+    void pollDemo();
     double smoothedAnchorMs(double reportedMs, bool sameTrack);
     double getInterpolatedPlaybackMs();
     double getSyncMs(double progressMs) const;
@@ -154,7 +156,11 @@ private:
     std::optional<TrackState> lastPlayerState;
     double lastSyncWallTime = 0;
     double playbackAnchorMs = 0;    // position at lastSyncWallTime (smoothed, see smoothedAnchorMs)
-    double lastRenderSyncMs = 0;    // syncMs of the previous renderTimestamps call
+    double lastRenderSyncMs = 0;
+    // Demo mode (PEARLYRICS_DEMO=<file.lrc>): a synthetic track instead of Pear.
+    bool demoMode = false;
+    double demoStart = 0, demoDurationSec = 0;
+    std::string demoArtUrl;    // syncMs of the previous renderTimestamps call
     struct CustomBg {
         sk_sp<SkImage> image;
         int serial;
