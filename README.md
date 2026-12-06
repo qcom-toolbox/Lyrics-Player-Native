@@ -198,6 +198,7 @@ These Electron bugs are fixed rather than copied:
 - The "Awaiting host:port…" message no longer restarts its pulse on every poll.
 - Number fields ignore text that isn't a number yet, such as an empty field or a lone "-". Electron saved `NaN` (Lead) or `0`.
 - Switching to Vivid no longer flashes the background with a leftover pulse.
+- The previous lyric line no longer flashes back for an instant before the next one. Pear reports the position in whole seconds, and Electron reset its clock back to that rounded value on every poll.
 
 Other differences:
 - On macOS, closing the window quits the app. The Electron app stayed in the Dock.
