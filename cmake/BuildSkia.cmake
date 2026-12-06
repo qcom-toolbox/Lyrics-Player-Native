@@ -58,6 +58,13 @@ if(NOT head STREQUAL SKIA_COMMIT)
   run(COMMAND "${GIT_EXECUTABLE}" -c advice.detachedHead=false checkout -q --force FETCH_HEAD WORKING_DIRECTORY "${WORK_DIR}")
 endif()
 
+# There is no gn for Windows on ARM; its x64 build runs there under emulation.
+if(SKIA_OS STREQUAL "windows")
+  file(READ "${WORK_DIR}/bin/fetch-gn" fg)
+  string(REPLACE "\n  rev = '" "\n  if OS == 'windows': cpu = 'amd64'\n  rev = '" fg "${fg}")
+  file(WRITE "${WORK_DIR}/bin/fetch-gn" "${fg}")
+endif()
+
 # Third-party sources and the gn binary (emsdk is only for the web build).
 set(ENV{GIT_SYNC_DEPS_SKIP_EMSDK} 1)
 if(SKIA_OS STREQUAL "windows")
@@ -103,13 +110,21 @@ set(args
 )
 if(SKIA_OS STREQUAL "windows")
   list(APPEND args skia_use_direct3d=false)
-  # clang-cl when LLVM is installed (Skia's preferred Windows compiler);
-  # the app itself builds with MSVC, so keep MSVC's ABI for trivial types.
-  find_program(CLANG_CL clang-cl PATHS "C:/Program Files/LLVM/bin")
-  if(CLANG_CL)
-    get_filename_component(llvm_bin "${CLANG_CL}" DIRECTORY)
-    get_filename_component(llvm "${llvm_bin}" DIRECTORY)
-    list(APPEND args "clang_win=\"${llvm}\"" is_trivial_abi=false)
+  # Skia prefers clang-cl. Use the one bundled with Visual Studio, which
+  # always matches its STL (a standalone LLVM can be too old for it); without
+  # it, build with MSVC. The app builds with MSVC, so keep MSVC's ABI for
+  # trivial types.
+  if(SKIA_ARCH STREQUAL "arm64")
+    set(vs_llvm "$ENV{VCINSTALLDIR}Tools/Llvm/ARM64")
+  else()
+    set(vs_llvm "$ENV{VCINSTALLDIR}Tools/Llvm/x64")
+  endif()
+  file(TO_CMAKE_PATH "${vs_llvm}" vs_llvm)
+  if(DEFINED ENV{VCINSTALLDIR} AND EXISTS "${vs_llvm}/bin/clang-cl.exe")
+    message(STATUS "Skia: clang-cl from Visual Studio (${vs_llvm})")
+    list(APPEND args "clang_win=\"${vs_llvm}\"" is_trivial_abi=false)
+  else()
+    message(STATUS "Skia: MSVC")
   endif()
 else()
   list(APPEND args skia_use_fontconfig=true skia_use_freetype=true)
@@ -128,8 +143,10 @@ run(COMMAND "${NINJA}" -C ${out} skia skshaper skunicode_core skunicode_icu WORK
 # ---------------------------------------------------------------- install
 file(REMOVE_RECURSE "${OUT_DIR}")
 file(COPY "${WORK_DIR}/include" DESTINATION "${OUT_DIR}")
-foreach(m skshaper skunicode)
-  file(COPY "${WORK_DIR}/modules/${m}/include" DESTINATION "${OUT_DIR}/modules/${m}")
+# Public headers reach into modules/ (skcms, skshaper, skunicode) and src/,
+# so keep every header from both, as the prebuilt releases do.
+foreach(dir modules src)
+  file(COPY "${WORK_DIR}/${dir}" DESTINATION "${OUT_DIR}" FILES_MATCHING PATTERN "*.h")
 endforeach()
 file(GLOB libs "${WORK_DIR}/${out}/*.a" "${WORK_DIR}/${out}/*.lib" "${WORK_DIR}/${out}/icudtl.dat")
 file(COPY ${libs} DESTINATION "${OUT_DIR}/${out}")
