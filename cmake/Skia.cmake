@@ -101,10 +101,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # last on the link line, so they can't sit in the app's own list.
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(FONTCONFIG REQUIRED fontconfig)
-  # Skia's GL code calls GLX (glXGetProcAddress), which GLVND keeps in libGLX.
-  find_package(OpenGL REQUIRED COMPONENTS OpenGL GLX)
+  # Skia's GL code calls GLX (glXGetProcAddress). libGL.so carries both GL
+  # and GLX on every distro; GLVND-only systems have libOpenGL + libGLX.
+  find_package(OpenGL REQUIRED)
+  if(OPENGL_gl_LIBRARY)
+    set(SKIA_GL_LIBS "${OPENGL_gl_LIBRARY}")
+  else()
+    set(SKIA_GL_LIBS "${OPENGL_opengl_LIBRARY}" "${OPENGL_glx_LIBRARY}")
+  endif()
   target_link_libraries(skia::skia INTERFACE -Wl,--start-group ${SKIA_LIBS} -Wl,--end-group
-                        ${FONTCONFIG_LIBRARIES} OpenGL::GLX OpenGL::OpenGL pthread dl m)
+                        ${FONTCONFIG_LIBRARIES} ${SKIA_GL_LIBS} pthread dl m)
 else()
   target_link_libraries(skia::skia INTERFACE ${SKIA_LIBS})
 endif()
