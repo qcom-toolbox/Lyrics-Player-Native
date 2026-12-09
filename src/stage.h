@@ -8,3 +8,7 @@
 class App;
 
 void drawStage(SkCanvas* canvas, App& app, double now, float width, float height);
+
+// Drops the images cached for drawing (they live on the GPU): call before
+// the GPU context goes away.
+void releaseStageCaches();

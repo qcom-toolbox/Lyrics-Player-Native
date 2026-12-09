@@ -174,6 +174,7 @@ int main(int, char**) {
 
     storage::flush();
     app.reset();
+    releaseStageCaches();
     gpu.reset();
     for (auto& [k, c] : cursors) if (c) SDL_DestroyCursor(c);
     SDL_DestroyWindow(window);

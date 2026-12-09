@@ -15,10 +15,58 @@
 #include "include/effects/SkImageFilters.h"
 #include "include/effects/SkRuntimeEffect.h"
 
+#include "include/core/SkSurface.h"
+
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
+#include <string>
+#include <unordered_map>
 
 namespace {
+
+// Device pixels per logical pixel for the frame being drawn (HiDPI).
+float g_dpr = 1;
+
+// An offscreen surface like the target (GPU when the frame is on the GPU).
+sk_sp<SkSurface> offscreen(SkCanvas* c, int w, int h) {
+    SkImageInfo info = SkImageInfo::MakeN32Premul(std::max(1, w), std::max(1, h));
+    sk_sp<SkSurface> s = c->makeSurface(info);
+    if (!s) s = SkSurfaces::Raster(info);
+    if (s) s->getCanvas()->clear(SK_ColorTRANSPARENT);
+    return s;
+}
+
+// Blurred things are rendered once at this scale and reused: they have no
+// detail a higher resolution would show.
+float blurCacheScale() { return std::max(0.5f, g_dpr * 0.5f); }
+
+// A cached picture and where it goes, in the coordinates it was made for.
+struct Sprite {
+    sk_sp<SkImage> img;
+    SkRect dst = SkRect::MakeEmpty();
+};
+
+void drawSprite(SkCanvas* c, const Sprite& s, const SkPaint* paint = nullptr) {
+    if (s.img) c->drawImageRect(s.img, s.dst, SkSamplingOptions(SkFilterMode::kLinear), paint);
+}
+
+// Renders `draw` (in local coordinates covering `bounds`) into an image.
+template <typename F>
+Sprite renderSprite(SkCanvas* c, SkRect bounds, float k, F&& draw) {
+    int w = static_cast<int>(std::ceil(bounds.width() * k));
+    int h = static_cast<int>(std::ceil(bounds.height() * k));
+    if (w <= 0 || h <= 0) return {};
+    auto surf = offscreen(c, w, h);
+    if (!surf) return {};
+    SkCanvas* sc = surf->getCanvas();
+    sc->scale(k, k);
+    sc->translate(-bounds.left(), -bounds.top());
+    draw(sc);
+    return {surf->makeImageSnapshot(),
+            SkRect::MakeXYWH(bounds.left(), bounds.top(), static_cast<float>(w) / k, static_cast<float>(h) / k)};
+}
 
 constexpr float REM = 16;
 constexpr float LYRIC_FONT = 3.8f * REM;          // .lyric-line font-size
@@ -194,6 +242,47 @@ GradientSpec specFor(WordStyle style, const App& app) {
     return {};
 }
 
+// The Melancholic text-shadows of one word (0 0 44px glow / .55 and
+// 0 8px 60px black / .6). A blurred text draw is computed on the CPU, which
+// for two wide blurs per word per frame was the biggest cost of the whole
+// app, so each word's shadows are rendered once and reused.
+std::unordered_map<std::string, Sprite> g_wordShadows;
+
+// The settled line's glow (see drawLine).
+Sprite g_lineGlow;
+std::string g_lineGlowKey;
+
+const Sprite* wordShadows(SkCanvas* c, const std::string& word, float font, float baseline, SkColor glow) {
+    char buf[80];
+    snprintf(buf, sizeof buf, "%.3f|%.3f|%08x|%.3f|", font, baseline, static_cast<unsigned>(glow), g_dpr);
+    std::string key = buf + word;
+    auto it = g_wordShadows.find(key);
+    if (it != g_wordShadows.end()) return &it->second;
+
+    float ls = -0.04f * font;
+    const Shaped& shaped = text::shape(Face::Black, font, word, ls);
+    if (!shaped.blob) return nullptr;
+    SkRect glyphs = shaped.blob->bounds();
+    SkRect bounds = glyphs.makeOffset(0, baseline);
+    bounds.join(glyphs.makeOffset(0, baseline + 8));
+    float reach = 3 * shadowSigma(60) + 2;
+    bounds.outset(reach, reach);
+
+    Sprite s = renderSprite(c, bounds, blurCacheScale(), [&](SkCanvas* sc) {
+        SkPaint sh;
+        sh.setAntiAlias(true);
+        sh.setColor(SkColorSetARGB(153, 0, 0, 0));
+        sh.setMaskFilter(SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, shadowSigma(60)));
+        text::draw(sc, Face::Black, font, word, 0, baseline + 8, sh, ls);
+        sh.setColor(withAlpha(glow, 0.55f));
+        sh.setMaskFilter(SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, shadowSigma(44)));
+        text::draw(sc, Face::Black, font, word, 0, baseline, sh, ls);
+    });
+    if (!s.img) return nullptr;
+    if (g_wordShadows.size() > 256) g_wordShadows.clear();
+    return &(g_wordShadows[key] = std::move(s));
+}
+
 // Draws one .lyric-word: box (w x h) with its top-left at the origin of the
 // current transform.
 void drawWordBox(SkCanvas* c, const App& app, const std::string& word, float font, float boxW, float boxH,
@@ -217,15 +306,7 @@ void drawWordBox(SkCanvas* c, const App& app, const std::string& word, float fon
         // text-shadow: 0 0 44px glow / .55, 0 8px 60px black / .6. With
         // background-clip: text Chrome paints the shadows under the gradient
         // fill (checked against Electron); the first shadow is on top.
-        SkColor glow = app.palette.mGlow;
-        SkPaint sh;
-        sh.setAntiAlias(true);
-        sh.setColor(SkColorSetARGB(153, 0, 0, 0));
-        sh.setMaskFilter(SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, shadowSigma(60)));
-        text::draw(c, Face::Black, font, word, 0, baseline + 8, sh, ls);
-        sh.setColor(withAlpha(glow, 0.55f));
-        sh.setMaskFilter(SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, shadowSigma(44)));
-        text::draw(c, Face::Black, font, word, 0, baseline, sh, ls);
+        if (const Sprite* s = wordShadows(c, word, font, baseline, app.palette.mGlow)) drawSprite(c, *s);
     }
     SkPaint fill;
     fill.setAntiAlias(true);
@@ -362,6 +443,108 @@ void drawLine(SkCanvas* c, const App& app, const SceneLine& line, double now, fl
         c->translate(-wrapRect.centerX(), -wrapRect.centerY());
     }
 
+    // The line's content: the message, or every word with its animations.
+    auto drawContent = [&](SkCanvas* cv) {
+        if (line.isMessage) {
+            SkPaint p;
+            p.setAntiAlias(true);
+            p.setColor(SK_ColorWHITE);
+            float lh = lineFont * LINE_HEIGHT;
+            float baseline = text::baselineInLineBox(Face::Black, lineFont, lh);
+            float y = wrapRect.top();
+            for (auto& ml : messageLines) {
+                float w = text::width(Face::Black, lineFont, ml, -0.04f * lineFont);
+                text::draw(cv, Face::Black, lineFont, ml, wrapRect.centerX() - w / 2, y + baseline, p, -0.04f * lineFont);
+                y += lh;
+            }
+            return;
+        }
+        for (size_t i = 0; i < line.words.size(); i++) {
+            const SceneWord& w = line.words[i];
+            const Box& b = boxes[i];
+            WordTransform t;
+            WordStyle style;
+            float pos = 0;
+            if (w.revealed) {
+                style = vivid ? WordStyle::VividRevealed : WordStyle::MelRevealed;
+                t.opacity = vivid ? 0.45f : 0.3f;
+                t.rot = vivid ? 0 : w.restTilt;
+            } else {
+                style = vivid ? WordStyle::Vivid : WordStyle::Melancholic;
+                t = burst(progressOnce(now, w.start, w.burstMs), vivid, w);
+                pos = shinePosition(now, w, vivid);
+            }
+            cv->save();
+            cv->translate(b.x + b.w / 2 + t.tx, b.y + b.h / 2 + t.ty);
+            if (t.rot) cv->rotate(t.rot);
+            if (t.scale != 1) cv->scale(t.scale, t.scale);
+            cv->translate(-b.w / 2, -b.h / 2);
+            drawWordBox(cv, app, w.text, fonts[i], b.w, b.h, style, pos, t.opacity, t.blur);
+            cv->restore();
+        }
+    };
+
+    // Settled line: the glow has come in and no word is still bursting, so
+    // the glow (which depends only on the words' shapes, not on the moving
+    // shine) is the same every frame. Draw it from a cached image instead of
+    // blurring a full-window layer twice per frame.
+    bool settled = line.live && !line.out && !line.icon && !line.pulse && !line.isMessage &&
+                   progressOnce(now, line.start, line.glowMs) >= 1;
+    for (auto& w : line.words)
+        if (settled && !w.revealed && progressOnce(now, w.start, w.burstMs) < 1) settled = false;
+    if (settled) {
+        Sprite& cached = g_lineGlow;
+        std::string& cachedKey = g_lineGlowKey;
+        std::string key;
+        {
+            char buf[160];
+            SkColor g1 = app.paletteFromAlbum ? app.palette.mGlow : SkColorSetRGB(120, 85, 165);
+            snprintf(buf, sizeof buf, "%.3f|%.1f|%.1f|%.3f|%d|%08x|%08x|%08x|%08x|", line.start, W, H, g_dpr, vivid ? 1 : 0,
+                     static_cast<unsigned>(g1), static_cast<unsigned>(app.palette.mGlowDeep),
+                     static_cast<unsigned>(app.palette.vGlow), static_cast<unsigned>(app.palette.mGlow));
+            key = buf;
+            for (auto& w : line.words) {
+                snprintf(buf, sizeof buf, "%.3f|%d|", w.start, w.revealed ? 1 : 0);
+                key += buf;
+                key += w.text;
+                key += '\x1f';
+            }
+        }
+        if (key != cachedKey || !cached.img) {
+            sk_sp<SkImageFilter> glowOnly;
+            if (!vivid) {
+                SkColor g1 = app.paletteFromAlbum ? app.palette.mGlow : SkColorSetRGB(120, 85, 165);
+                SkColor g2 = app.palette.mGlowDeep;
+                float s1 = shadowSigma(60), s2 = shadowSigma(130);
+                // Same as the live filter below, minus the content on top.
+                auto first = SkImageFilters::DropShadow(0, 0, s1, s1, withAlpha(g1, 0.6f), nullptr);
+                glowOnly = SkImageFilters::Merge(
+                    SkImageFilters::DropShadowOnly(0, 0, s2, s2, withAlpha(g2, 0.45f), first),
+                    SkImageFilters::DropShadowOnly(0, 0, s1, s1, withAlpha(g1, 0.6f), nullptr));
+            } else {
+                float s = shadowSigma(45);
+                glowOnly = SkImageFilters::DropShadowOnly(0, 0, s, s, withAlpha(app.palette.vGlow, 0.55f), nullptr);
+            }
+            float reach = 3 * shadowSigma(vivid ? 45 : 130);
+            float pad = LYRIC_FONT + 3 * shadowSigma(60) + 16 + reach;
+            SkRect bounds = wrapRect.makeOutset(pad, pad);
+            cached = renderSprite(c, bounds, blurCacheScale(), [&](SkCanvas* sc) {
+                SkPaint lp;
+                lp.setImageFilter(glowOnly);
+                sc->saveLayer(nullptr, &lp);
+                drawContent(sc);
+                sc->restore();
+            });
+            cachedKey = key;
+        }
+        if (cached.img) {
+            drawSprite(c, cached);
+            drawContent(c);
+            c->restore();
+            return;
+        }
+    }
+
     // Wrapper filter: glow drop-shadows, or the fade's blur, plus opacity.
     sk_sp<SkImageFilter> filter;
     if (glowP > 0.001f) {
@@ -387,44 +570,7 @@ void drawLine(SkCanvas* c, const App& app, const SceneLine& line, double now, fl
         lp.setImageFilter(filter);
         c->saveLayer(nullptr, &lp);
     }
-
-    if (line.isMessage) {
-        SkPaint p;
-        p.setAntiAlias(true);
-        p.setColor(SK_ColorWHITE);
-        float lh = lineFont * LINE_HEIGHT;
-        float baseline = text::baselineInLineBox(Face::Black, lineFont, lh);
-        float y = wrapRect.top();
-        for (auto& ml : messageLines) {
-            float w = text::width(Face::Black, lineFont, ml, -0.04f * lineFont);
-            text::draw(c, Face::Black, lineFont, ml, wrapRect.centerX() - w / 2, y + baseline, p, -0.04f * lineFont);
-            y += lh;
-        }
-    } else {
-        for (size_t i = 0; i < line.words.size(); i++) {
-            const SceneWord& w = line.words[i];
-            const Box& b = boxes[i];
-            WordTransform t;
-            WordStyle style;
-            float pos = 0;
-            if (w.revealed) {
-                style = vivid ? WordStyle::VividRevealed : WordStyle::MelRevealed;
-                t.opacity = vivid ? 0.45f : 0.3f;
-                t.rot = vivid ? 0 : w.restTilt;
-            } else {
-                style = vivid ? WordStyle::Vivid : WordStyle::Melancholic;
-                t = burst(progressOnce(now, w.start, w.burstMs), vivid, w);
-                pos = shinePosition(now, w, vivid);
-            }
-            c->save();
-            c->translate(b.x + b.w / 2 + t.tx, b.y + b.h / 2 + t.ty);
-            if (t.rot) c->rotate(t.rot);
-            if (t.scale != 1) c->scale(t.scale, t.scale);
-            c->translate(-b.w / 2, -b.h / 2);
-            drawWordBox(c, app, w.text, fonts[i], b.w, b.h, style, pos, t.opacity, t.blur);
-            c->restore();
-        }
-    }
+    drawContent(c);
     if (layer) c->restore();
     c->restore();
 }
@@ -509,7 +655,17 @@ void drawKb(SkCanvas* c, const App& app, const KbStage& stage, double now, float
         lp.setAlphaf(op);
         float s = shadowSigma(40);
         lp.setImageFilter(SkImageFilters::DropShadow(0, 0, s, s, withAlpha(glow, glowAlpha), nullptr));
-        c->saveLayer(nullptr, &lp);
+        // Only as big as the block (with room for popping words and the
+        // shadow), not a full-window layer per block.
+        float maxFont = b.hasCol ? b.col.font : 0;
+        for (auto& r : b.rows) maxFont = std::max(maxFont, r.font);
+        float margin = 0.25f * std::max(innerW, innerH) + maxFont;
+        SkRect blockBounds = SkRect::MakeLTRB(-innerW / 2 - margin, -innerH / 2 - margin, innerW / 2 + margin,
+                                              innerH / 2 + margin);
+        blockBounds = SkRect::MakeLTRB(blockBounds.left() * innerScale, blockBounds.top() * innerScale,
+                                       blockBounds.right() * innerScale, blockBounds.bottom() * innerScale);
+        blockBounds.outset(3 * s + 4, 3 * s + 4);
+        c->saveLayer(&blockBounds, &lp);
         if (innerScale != 1) c->scale(innerScale, innerScale);
         float left = -innerW / 2, top = -innerH / 2;
         float stackX = b.hasCol && b.colLeft ? left + colW + b.gap : left;
@@ -520,12 +676,13 @@ void drawKb(SkCanvas* c, const App& app, const KbStage& stage, double now, float
             float ls = -0.02f * font;
             float boxH = font * lh;
             float baseline = text::baselineInLineBox(Face::Black, font, boxH);
-            std::string prefix;
+            float spaceW = text::width(Face::Black, font, " ", ls);
+            float x = x0;
             for (size_t k = 0; k < r.spans.size(); k++) {
                 const KbSpan& sp = b.spans[static_cast<size_t>(r.spans[k])];
-                float x = x0 + (k ? text::width(Face::Black, font, prefix + " ", ls) : 0);
-                prefix += (k ? " " : "") + sp.text;
                 float ww = text::width(Face::Black, font, sp.text, ls);
+                float wordX = x;
+                x += ww + spaceW;
                 // .kb-word: opacity 0, scale .6, blur 6 → kbPop.
                 float wo = 0, wsc = 0.6f, wb = 6;
                 if (sp.on) {
@@ -536,13 +693,15 @@ void drawKb(SkCanvas* c, const App& app, const KbStage& stage, double now, float
                 }
                 if (wo <= 0.002f) continue;
                 c->save();
-                c->translate(x + ww / 2, rowTop + boxH / 2);
+                c->translate(wordX + ww / 2, rowTop + boxH / 2);
                 c->scale(wsc, wsc);
                 SkPaint wp;
                 wp.setAlphaf(wo);
                 if (wb > 0.05f) wp.setImageFilter(SkImageFilters::Blur(wb, wb, SkTileMode::kDecal, nullptr));
                 bool layer = wo < 0.999f || wb > 0.05f;
-                if (layer) c->saveLayer(nullptr, &wp);
+                float wpad = 3 * wb + 0.5f * font + 4;
+                SkRect wordBounds = SkRect::MakeLTRB(-ww / 2 - wpad, -boxH / 2 - wpad, ww / 2 + wpad, boxH / 2 + wpad);
+                if (layer) c->saveLayer(&wordBounds, &wp);
                 SkPaint p;
                 p.setAntiAlias(true);
                 p.setColor(color);
@@ -578,6 +737,42 @@ void drawKb(SkCanvas* c, const App& app, const KbStage& stage, double now, float
 }
 
 // ------------------------------------------------------------- background
+
+// The cover blurred (24px) and darkened (brightness .35), rendered once per
+// image and window size instead of blurring a full-window layer every frame.
+// Blur and the color matrix are linear, so drawing the cached pictures with
+// the drift transform and cross-fade gives the same result.
+struct BlurredCover {
+    uint32_t id = 0;
+    float sw = 0, sh = 0;
+    Sprite sprite;
+};
+BlurredCover g_covers[2]; // the current cover and, during a cross-fade, the previous one
+
+// `keep` is the other image on screen, whose slot must not be reused.
+const Sprite* blurredCover(SkCanvas* c, const sk_sp<SkImage>& img, const SkImage* keep, float sw, float sh) {
+    for (auto& bc : g_covers)
+        if (bc.sprite.img && bc.id == img->uniqueID() && bc.sw == sw && bc.sh == sh) return &bc.sprite;
+    BlurredCover& bc = keep && g_covers[0].sprite.img && g_covers[0].id == keep->uniqueID() ? g_covers[1] : g_covers[0];
+    SkRect stageRect = SkRect::MakeXYWH(-sw / 2, -sh / 2, sw, sh);
+    bc.sprite = renderSprite(c, stageRect, blurCacheScale(), [&](SkCanvas* sc) {
+        SkPaint layerPaint;
+        layerPaint.setImageFilter(SkImageFilters::ColorFilter(
+            brightnessSaturate(0.35f, 1), SkImageFilters::Blur(24, 24, SkTileMode::kDecal, nullptr)));
+        sc->saveLayer(nullptr, &layerPaint);
+        float iw = static_cast<float>(img->width()), ih = static_cast<float>(img->height());
+        float cover = std::max(sw / iw, sh / ih);
+        float dw = iw * cover, dh = ih * cover;
+        sc->clipRect(stageRect);
+        sc->drawImageRect(img, SkRect::MakeXYWH(-dw / 2, -dh / 2, dw, dh),
+                          SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kLinear), nullptr);
+        sc->restore();
+    });
+    bc.id = img->uniqueID();
+    bc.sw = sw;
+    bc.sh = sh;
+    return bc.sprite.img ? &bc.sprite : nullptr;
+}
 
 void drawBackground(SkCanvas* c, App& app, double now, float W, float H, float kick, float bass) {
     c->clear(SkColorSetRGB(6, 6, 10)); // body background
@@ -624,9 +819,35 @@ void drawBackground(SkCanvas* c, App& app, double now, float W, float H, float k
         c->scale(ds, ds);
         c->translate(dtx, dty);
         c->rotate(dr);
+        bool stageLayer = app.uptempo && kick > 0.0005f;
+        static const CubicBezier fadeEase(0.25, 1, 0.5, 1);
+        double fp = progressOnce(now, app.bgFadeStart, 1000);
+        bool fading = app.bgPrevImage && fp < 1;
+
+        // Steady state (no beat pulse): the cached blurred cover.
+        const Sprite* cur = nullptr;
+        const Sprite* prev = nullptr;
+        if (!pulsing) {
+            cur = blurredCover(c, app.bgImage, fading ? app.bgPrevImage.get() : nullptr, sw, sh);
+            if (cur && fading) prev = blurredCover(c, app.bgPrevImage, app.bgImage.get(), sw, sh);
+        }
+        if (cur && (!fading || prev)) {
+            float imgScale = app.uptempo ? 1 + kick * 0.07f + bass * 0.03f : 1;
+            c->scale(imgScale, imgScale);
+            SkPaint ip;
+            // Uptempo's brightness/saturate on the image itself, no layer.
+            if (stageLayer) ip.setColorFilter(brightnessSaturate(1 + kick * 0.75f, 1 + kick * 0.5f));
+            if (fading) {
+                drawSprite(c, *prev, &ip);
+                ip.setAlphaf(static_cast<float>(fadeEase(std::max(0.0, fp))));
+            } else if (fp >= 1) {
+                app.bgPrevImage.reset();
+            }
+            drawSprite(c, *cur, &ip);
+            c->restore();
+        } else {
         // Uptempo: #bg-stage filter brightness/saturate on everything below.
         SkPaint stagePaint;
-        bool stageLayer = app.uptempo && kick > 0.0005f;
         if (stageLayer) {
             stagePaint.setColorFilter(brightnessSaturate(1 + kick * 0.75f, 1 + kick * 0.5f));
             c->saveLayer(nullptr, &stagePaint);
@@ -652,9 +873,7 @@ void drawBackground(SkCanvas* c, App& app, double now, float W, float H, float k
                              SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kLinear), &ip);
             c->restore();
         };
-        static const CubicBezier fadeEase(0.25, 1, 0.5, 1);
-        double fp = progressOnce(now, app.bgFadeStart, 1000);
-        if (app.bgPrevImage && fp < 1) {
+        if (fading) {
             drawCover(app.bgPrevImage, 1);
             drawCover(app.bgImage, static_cast<float>(fadeEase(std::max(0.0, fp))));
         } else {
@@ -664,6 +883,7 @@ void drawBackground(SkCanvas* c, App& app, double now, float W, float H, float k
         c->restore();
         if (stageLayer) c->restore();
         c->restore();
+        }
     }
 
     // #bg-overlay: radial vignette.
@@ -726,7 +946,15 @@ void drawCava(SkCanvas* c, App& app, double now, float W, float H) {
 
 } // namespace
 
+void releaseStageCaches() {
+    g_wordShadows.clear();
+    g_lineGlow = {};
+    g_lineGlowKey.clear();
+    for (auto& bc : g_covers) bc = {};
+}
+
 void drawStage(SkCanvas* c, App& app, double now, float W, float H) {
+    g_dpr = std::max(0.5f, c->getLocalToDeviceAs3x3().getScaleX());
     bool up = app.uptempo;
     float kick = up ? app.audio.kick : 0, snare = up ? app.audio.snare : 0, bass = up ? app.audio.bass : 0;
     drawBackground(c, app, now, W, H, kick, bass);
