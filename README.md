@@ -161,6 +161,17 @@ The Windows and Linux jobs build Skia with Vulkan once per commit of
 The macOS builds are only ad-hoc signed. The first time you open one, use
 right-click → Open.
 
+The Windows builds are not code-signed. Microsoft Defender's machine-learning
+detection has flagged some of them as `Trojan:Win32/Bearfoos.A!ml`. The `!ml`
+means a guess from a model, not a match against known malware: an unsigned,
+brand-new exe that makes network requests, captures system audio and can
+restart itself matches what the model looks for. To keep the file, open
+**Windows Security → Protection history**, select the detection and choose
+**Actions → Allow on device**. If you see this, please report a false
+positive to Microsoft at <https://www.microsoft.com/wdsi/filesubmission>.
+Every build is made from this repository by the public
+[Build workflow](.github/workflows/build.yml).
+
 ## Where data is kept
 
 | OS | Folder |

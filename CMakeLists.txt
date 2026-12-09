@@ -66,7 +66,9 @@ if(APPLE)
     MACOSX_BUNDLE_ICON_FILE icon.icns
     MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION})
 elseif(WIN32)
-  add_executable(PearLyrics WIN32 ${SOURCES} resources/app.rc)
+  configure_file(resources/app.rc.in ${CMAKE_BINARY_DIR}/app.rc @ONLY)
+  # CMake hands the .manifest to the MSVC linker, which merges it with its own.
+  add_executable(PearLyrics WIN32 ${SOURCES} ${CMAKE_BINARY_DIR}/app.rc resources/PearLyrics.manifest)
 else()
   add_executable(PearLyrics ${SOURCES})
 endif()
