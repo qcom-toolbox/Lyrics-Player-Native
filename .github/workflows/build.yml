@@ -4,8 +4,8 @@ name: Build
 # them as artifacts. Every push to main, and every v* tag, also publishes the
 # six builds as a GitHub pre-release.
 #
-# Graphics: Metal on macOS (prebuilt Skia); Vulkan, with OpenGL as the
-# fallback, on Windows and Linux (Skia built from source with Vulkan, cached).
+# Graphics: Metal on macOS; OpenGL on Windows and Linux (this branch uses
+# the prebuilt OpenGL-only Skia, -DSKIA_VULKAN=OFF, instead of Vulkan).
 on:
   push:
     branches: [main]
@@ -47,12 +47,12 @@ jobs:
           echo "commit=$(sed -n 's/^set(SKIA_COMMIT "\(.*\)")/\1/p' cmake/Skia.cmake)" >> "$GITHUB_OUTPUT"
 
       # ---------------------------------------------------------------- macOS
-      - name: Cache prebuilt Skia (macOS)
-        if: matrix.os == 'macos'
+      - name: Cache prebuilt Skia
+        if: true
         uses: actions/cache@v4
         with:
           path: third_party/skia
-          key: skia-${{ steps.skia.outputs.version }}-macos-${{ matrix.arch }}
+          key: skia-${{ steps.skia.outputs.version }}-${{ matrix.os }}-${{ matrix.arch }}
 
       - name: Install tools (macOS)
         if: matrix.os == 'macos'
@@ -114,7 +114,7 @@ jobs:
       # Saved to the cache as soon as it's built, so a later failure doesn't
       # throw away the long Skia build.
       - name: Restore Skia with Vulkan
-        if: matrix.os != 'macos'
+        if: false
         id: skia-cache
         uses: actions/cache/restore@v4
         with:
@@ -122,7 +122,7 @@ jobs:
           key: skia-vulkan-${{ steps.skia.outputs.commit }}-${{ matrix.os }}-${{ matrix.arch }}-${{ hashFiles('cmake/BuildSkia.cmake') }}
 
       - name: Build Skia with Vulkan
-        if: matrix.os != 'macos' && steps.skia-cache.outputs.cache-hit != 'true'
+        if: false
         shell: bash
         run: >
           cmake -DSKIA_COMMIT=${{ steps.skia.outputs.commit }} -DSKIA_OS=${{ matrix.os }} -DSKIA_ARCH=${{ matrix.arch }}
@@ -130,7 +130,7 @@ jobs:
           -P cmake/BuildSkia.cmake
 
       - name: Save Skia with Vulkan
-        if: matrix.os != 'macos' && steps.skia-cache.outputs.cache-hit != 'true'
+        if: false
         uses: actions/cache/save@v4
         with:
           path: third_party/skia-vulkan
@@ -142,11 +142,11 @@ jobs:
         run: >
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
           "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
-          -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}
+          -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} -DSKIA_VULKAN=OFF
 
       - name: Configure (Linux)
         if: matrix.os == 'linux'
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DSKIA_VULKAN=OFF
 
       # ---------------------------------------------------------------- build
       - name: Build
@@ -179,7 +179,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: PearLyrics-${{ matrix.os }}-${{ matrix.arch }}
+          name: PearLyrics-${{ matrix.os }}-${{ matrix.arch }}-${{ matrix.os == 'macos' && 'metal' || 'opengl' }}
           path: dist/*
           if-no-files-found: error
 
