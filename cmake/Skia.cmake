@@ -103,15 +103,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   pkg_check_modules(FONTCONFIG REQUIRED fontconfig)
   # Skia's GL code calls GLX (glXGetProcAddress). libGL.so carries both GL
   # and GLX on every distro; GLVND-only systems have libOpenGL + libGLX.
-  find_package(OpenGL REQUIRED OPTIONAL_COMPONENTS EGL)
+  find_package(OpenGL REQUIRED)
   if(OPENGL_gl_LIBRARY)
     set(SKIA_GL_LIBS "${OPENGL_gl_LIBRARY}")
   else()
     set(SKIA_GL_LIBS "${OPENGL_opengl_LIBRARY}" "${OPENGL_glx_LIBRARY}")
   endif()
   # The prebuilt arm64 Skia also looks GL functions up through EGL.
-  if(OPENGL_egl_LIBRARY)
-    list(APPEND SKIA_GL_LIBS "${OPENGL_egl_LIBRARY}")
+  find_library(SKIA_EGL_LIBRARY EGL)
+  if(SKIA_EGL_LIBRARY)
+    list(APPEND SKIA_GL_LIBS "${SKIA_EGL_LIBRARY}")
   endif()
   target_link_libraries(skia::skia INTERFACE -Wl,--start-group ${SKIA_LIBS} -Wl,--end-group
                         ${FONTCONFIG_LIBRARIES} ${SKIA_GL_LIBS} pthread dl m)
