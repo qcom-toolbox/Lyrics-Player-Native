@@ -1,9 +1,9 @@
 # Skia for every platform, from the JetBrains Skia fork at one commit:
 #  - macOS: the prebuilt skia-pack release (Metal), downloaded into third_party/skia.
-#  - Windows / Linux: built from source with Vulkan (and OpenGL as the
-#    fallback) by cmake/BuildSkia.cmake into third_party/skia-vulkan, because
-#    the prebuilt releases have no Vulkan. Pass -DSKIA_VULKAN=OFF to use the
-#    prebuilt OpenGL-only release instead.
+#  - Windows / Linux: the prebuilt skia-pack release (OpenGL).
+#    -DSKIA_VULKAN=ON builds Skia from source with Vulkan instead
+#    (cmake/BuildSkia.cmake into third_party/skia-vulkan); it is off because
+#    it performed much worse than OpenGL.
 # Point SKIA_DIR at an existing build to skip both.
 set(SKIA_VERSION "m144-e2e6623374-4")
 set(SKIA_COMMIT "e2e66233743d048dc880203b6598fd34d94d9765")
@@ -27,7 +27,7 @@ endif()
 if(APPLE)
   set(SKIA_VULKAN OFF)
 else()
-  option(SKIA_VULKAN "Build Skia from source with Vulkan" ON)
+  option(SKIA_VULKAN "Build Skia from source with Vulkan (slower than OpenGL)" OFF)
 endif()
 
 if(SKIA_VULKAN)

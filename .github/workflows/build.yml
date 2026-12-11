@@ -4,8 +4,8 @@ name: Build
 # them as artifacts. Every push to main, and every v* tag, also publishes the
 # six builds as a GitHub pre-release.
 #
-# Graphics: Metal on macOS (prebuilt Skia); Vulkan, with OpenGL as the
-# fallback, on Windows and Linux (Skia built from source with Vulkan, cached).
+# Graphics: Metal on macOS and OpenGL on Windows and Linux, all with
+# JetBrains' prebuilt Skia.
 on:
   push:
     branches: [main]
@@ -47,12 +47,11 @@ jobs:
           echo "commit=$(sed -n 's/^set(SKIA_COMMIT "\(.*\)")/\1/p' cmake/Skia.cmake)" >> "$GITHUB_OUTPUT"
 
       # ---------------------------------------------------------------- macOS
-      - name: Cache prebuilt Skia (macOS)
-        if: matrix.os == 'macos'
+      - name: Cache prebuilt Skia
         uses: actions/cache@v4
         with:
           path: third_party/skia
-          key: skia-${{ steps.skia.outputs.version }}-macos-${{ matrix.arch }}
+          key: skia-${{ steps.skia.outputs.version }}-${{ matrix.os }}-${{ matrix.arch }}
 
       - name: Install tools (macOS)
         if: matrix.os == 'macos'
@@ -109,32 +108,6 @@ jobs:
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
             libxi-dev libxss-dev libxtst-dev libxkbcommon-dev \
             libwayland-dev wayland-protocols libdecor-0-dev libdrm-dev libgbm-dev
-
-      # ------------------------------------------- Skia with Vulkan (Win/Linux)
-      # Saved to the cache as soon as it's built, so a later failure doesn't
-      # throw away the long Skia build.
-      - name: Restore Skia with Vulkan
-        if: matrix.os != 'macos'
-        id: skia-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: third_party/skia-vulkan
-          key: skia-vulkan-${{ steps.skia.outputs.commit }}-${{ matrix.os }}-${{ matrix.arch }}-${{ hashFiles('cmake/BuildSkia.cmake') }}
-
-      - name: Build Skia with Vulkan
-        if: matrix.os != 'macos' && steps.skia-cache.outputs.cache-hit != 'true'
-        shell: bash
-        run: >
-          cmake -DSKIA_COMMIT=${{ steps.skia.outputs.commit }} -DSKIA_OS=${{ matrix.os }} -DSKIA_ARCH=${{ matrix.arch }}
-          "-DWORK_DIR=$RUNNER_TEMP/skia-src" "-DOUT_DIR=$GITHUB_WORKSPACE/third_party/skia-vulkan"
-          -P cmake/BuildSkia.cmake
-
-      - name: Save Skia with Vulkan
-        if: matrix.os != 'macos' && steps.skia-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: third_party/skia-vulkan
-          key: ${{ steps.skia-cache.outputs.cache-primary-key }}
 
       - name: Configure (Windows)
         if: matrix.os == 'windows'
