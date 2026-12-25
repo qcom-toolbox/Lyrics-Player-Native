@@ -127,6 +127,14 @@ int main(int, char**) {
                     panel.wheel(e.wheel.mouse_x, e.wheel.mouse_y, e.wheel.y);
                     break;
                 case SDL_EVENT_KEY_DOWN:
+                    // F11 toggles fullscreen (Electron's default menu did this).
+                    if (e.key.key == SDLK_F11) {
+                        if (!e.key.repeat) {
+                            bool full = SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN;
+                            if (!SDL_SetWindowFullscreen(window, !full)) SDL_Log("fullscreen failed: %s", SDL_GetError());
+                        }
+                        break;
+                    }
                     panel.keyDown(e.key.key, e.key.mod);
                     break;
                 case SDL_EVENT_TEXT_INPUT:
